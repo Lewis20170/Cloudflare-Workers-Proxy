@@ -21,6 +21,11 @@ async function handleRequest(request) {
       // 判断用户输入的 URL 是否带有协议
       actualUrlStr = ensureProtocol(actualUrlStr, url.protocol);
 
+      // 添加URL验证
+      if (!isValidUrl(actualUrlStr)) {
+        return new Response('Invalid URL', { status: 400 });
+      }
+
       // 保留查询参数
       actualUrlStr += url.search;
 
@@ -43,9 +48,11 @@ async function handleRequest(request) {
       if ([301, 302, 303, 307, 308].includes(response.status)) {
           body = response.body;
           // 创建新的 Response 对象以修改 Location 头部
-          return handleRedirect(response, body);
+          return handleRedirect(response, body, url.protocol, url.host);
       } else if (response.headers.get("Content-Type")?.includes("text/html")) {
-          body = await handleHtmlContent(response, url.protocol, url.host, actualUrlStr);
+        // 使用现有的handleHtmlContent函数处理HTML内容
+        const modifiedText = await handleHtmlContent(response, url.protocol, url.host, actualUrlStr);
+        body = modifiedText;
       }
 
       // 创建修改后的响应对象
@@ -72,21 +79,36 @@ async function handleRequest(request) {
 
 // 确保 URL 带有协议
 function ensureProtocol(url, defaultProtocol) {
-  return url.startsWith("http://") || url.startsWith("https://") ? url : defaultProtocol + "//" + url;
+  if (url.startsWith("http://") || url.startsWith("https://")) {
+    return url;
+  }
+
+  const cleanProtocol = defaultProtocol.replace(':', '');
+  return `${cleanProtocol}://${url}`;
 }
 
 // 处理重定向
-function handleRedirect(response, body) {
-  const location = new URL(response.headers.get('location'));
-  const modifiedLocation = `/${encodeURIComponent(location.toString())}`;
-  return new Response(body, {
+function handleRedirect(response, body, protocol, host) {
+  const location = response.headers.get('location');
+  if (!location) return response;
+  
+  try {
+    const redirectUrl = new URL(location);
+    const encodedUrl = encodeURIComponent(redirectUrl.toString());
+    const modifiedLocation = `/${encodedUrl}`;
+    
+    const newHeaders = new Headers(response.headers);
+    newHeaders.set('Location', modifiedLocation);
+    
+    return new Response(body, {
       status: response.status,
       statusText: response.statusText,
-      headers: {
-          ...response.headers,
-          'Location': modifiedLocation
-      }
-  });
+      headers: newHeaders
+    });
+  } catch (error) {
+    // 如果Location头不是有效URL，直接返回原响应
+    return response;
+  }
 }
 
 // 处理 HTML 内容中的相对路径
@@ -99,9 +121,24 @@ async function handleHtmlContent(response, protocol, host, actualUrlStr) {
 }
 
 // 替换 HTML 内容中的相对路径
-function replaceRelativePaths(text, protocol, host, origin) {
-  const regex = new RegExp('((href|src|action)=["\'])/(?!/)', 'g');
-  return text.replace(regex, `$1${protocol}//${host}/${origin}/`);
+function replaceRelativePaths(text, protocol, host, actualUrl) {
+  const baseUrl = new URL(actualUrl);
+  const baseOrigin = baseUrl.origin;
+  const proxyBase = `${protocol}//${host}/${encodeURIComponent(baseOrigin)}`;
+  
+  // 替换相对路径
+  let modifiedText = text.replace(
+    /(href|src|action)=["'](\/[^"'?#]*)/g,
+    `$1="${proxyBase}$2`
+  );
+  
+  // 替换绝对路径但同域的资源
+  modifiedText = modifiedText.replace(
+    new RegExp(`(href|src|action)=["']${baseOrigin}(/[^"'?#]*)`, 'g'),
+    `$1="${proxyBase}$2`
+  );
+  
+  return modifiedText;
 }
 
 // 返回 JSON 格式的响应
@@ -129,6 +166,16 @@ function setCorsHeaders(headers) {
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
   headers.set('Access-Control-Allow-Headers', '*');
+}
+
+// 添加URL验证
+function isValidUrl(string) {
+  try {
+    const url = new URL(string);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch (_) {
+    return false;
+  }
 }
 
 // 返回根目录的 HTML
